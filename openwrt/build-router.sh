@@ -2,6 +2,13 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+arch=${TARGET_ARCH:-aarch64}
+case "$arch" in
+    aarch64) platform=arm64 ;;
+    x86_64) platform=amd64 ;;
+    *) echo "Unsupported TARGET_ARCH: $arch" >&2; exit 1 ;;
+esac
+target="$arch-unknown-linux-musl"
 rev=$(sed -n 's/^tailscale = .*rev = "\([a-f0-9]*\)".*/\1/p' Cargo.toml)
 test "${#rev}" = 40
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/tailscaled-rs-router
@@ -37,7 +44,7 @@ sed -E \
 run_cargo() {
     directory=$1
     shift
-    docker run --rm --platform linux/arm64 \
+    docker run --rm --platform "linux/$platform" \
         -v "$work:/work" -v "$root/target:/target" \
         -v tailscaled-router-cargo:/usr/local/cargo/registry \
         -v tailscaled-router-git:/usr/local/cargo/git \
@@ -81,6 +88,6 @@ SECTIONS {
 INSERT AFTER .rodata;
 LD
 export ROUTER_RUSTFLAGS="-C force-unwind-tables=no -C link-arg=-Wl,--no-eh-frame-hdr -C link-arg=-Wl,-T,/work/drop-eh.ld"
-run_cargo /work/daemon build --profile router --target aarch64-unknown-linux-musl \
+run_cargo /work/daemon build --profile router --target "$target" \
     --no-default-features --features tun --bin tailnetd --bin tnet
-cp -f target/aarch64-unknown-linux-musl/router/tailnetd target/aarch64-unknown-linux-musl/router/tnet openwrt/dist/
+cp -f "target/$target/router/tailnetd" "target/$target/router/tnet" openwrt/dist/

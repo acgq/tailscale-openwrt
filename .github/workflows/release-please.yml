@@ -55,6 +55,7 @@ concurrency:
 
 jobs:
   release-please:
+    if: github.repository == 'GeiserX/tailscaled-rs'
     name: maintain release PR · cut release on merge
     runs-on: ubuntu-latest
     steps:

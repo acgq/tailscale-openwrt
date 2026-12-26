@@ -23,6 +23,25 @@
 - **透明代理兼容。** 以 `tailscaled` 为实际可执行文件名，并设置 `TAILNETD_THREAD_NAME=tailscaled`，以匹配 dae / Honk 中已有的 `pname(tailscaled)` 直连规则。
 - **OpenWrt 集成。** `procd` 管理服务，UCI 保存配置，LuCI 显示运行状态并支持开关。保留 `tailscaled` / `tailscale` 命令入口，自动同步 fw4 zone、转发和 LAN 到 Tailnet 的源地址转换规则。
 
+## 安装发布包
+
+在 OpenWrt 上以 root 执行。路由器需要 fw4、`kmod-tun` 和 `curl`。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh | sh
+```
+
+默认安装最新发布版。可用 `VERSION` 固定版本，用 `GITHUB_PROXY` 为发布资源下载添加代理前缀。代理地址请换成实际可信的服务地址。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh |
+  VERSION=v0.72.0-openwrt.1 GITHUB_PROXY=https://proxy.example.com sh
+```
+
+也可从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载对应架构的 `.ipk` 或 `.tar.gz`，并用同一发布页的 `SHA256SUMS` 校验。支持 `aarch64_cortex-a53`、`aarch64_generic` 和 `x86_64`。使用 opkg 的系统可在备份并卸载冲突的 Go 软件包后运行 `opkg install ./tailscale-openwrt_<version>_<arch>.ipk`。使用 apk 的系统可通过上述脚本安装 tar.gz。脚本仅在已安装 `luci-app-tailscale` 时更新 LuCI 文件。
+
+升级可重新运行脚本。脚本保留现有 UCI 配置以及 Rust 认证状态，并将替换前的文件备份到 `/tmp`。重启会清空该临时备份，正式迁移前请参照下文制作离机备份。Go 状态无法直接供 Rust 使用，首次迁移可能需要运行 `tailscale up` 登录。
+
 ## 构建、部署与回滚
 
 在装有 Docker 的构建机运行 [`openwrt/build-router.sh`](openwrt/build-router.sh)，生成 ARM64 静态 musl 二进制到 `openwrt/dist/`。构建脚本在独立的工作目录应用引擎补丁，根目录 Cargo 清单和锁文件沿用上游。
