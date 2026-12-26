@@ -48,6 +48,7 @@ run_cargo() {
         -v "$work:/work" -v "$root/target:/target" \
         -v tailscaled-router-cargo:/usr/local/cargo/registry \
         -v tailscaled-router-git:/usr/local/cargo/git \
+        -e CARGO_PROFILE_TEST_DEBUG -e CARGO_INCREMENTAL \
         -e CARGO_TARGET_DIR="${ROUTER_TARGET:-/target}" \
         ${ROUTER_RUSTFLAGS:+-e "RUSTFLAGS=$ROUTER_RUSTFLAGS"} \
         -w "$directory" rust:1.95-alpine cargo "$@"
@@ -55,6 +56,7 @@ run_cargo() {
 
 if [ "${1:-}" = --test ]; then
     export ROUTER_TARGET=/target/router-tests
+    export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
     run_cargo /work/engine test --locked -p geiserx_ts_host_net --lib connected_lan_stays_out_of_table_52
     run_cargo /work/engine test --locked -p geiserx_ts_control --lib -- every_request_carries_the_last_advertised_endpoints map_stream
     run_cargo /work/engine test --locked -p geiserx_ts_runtime --features tun --lib -- host_routes inbound_split endpoint_snapshot bind_underlay_addr_v6 enable_ipv6_stun
