@@ -118,13 +118,13 @@ index cbd48e0..8f2477c 100644
 +        router.swap(split_inbound_routes(&node, tun, userspace, true));
 +
 +        let packets: Vec<ts_packet::PacketMut> = [
-+            ([100, 127, 144, 16], 80),
++            ([100, 64, 0, 10], 80),
 +            ([192, 168, 10, 1], 80),
 +            ([192, 168, 10, 176], 22),
 +        ]
 +        .into_iter()
 +        .map(|(dst, port)| {
-+            let syn = etherparse::PacketBuilder::ipv4([100, 84, 241, 87], dst, 64)
++            let syn = etherparse::PacketBuilder::ipv4([100, 64, 0, 20], dst, 64)
 +                .tcp(40000, port, 1, 1024)
 +                .syn();
 +            let mut bytes = Vec::new();
