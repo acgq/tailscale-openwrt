@@ -1,0 +1,63 @@
+diff --git a/ts_control/src/tokio/map_stream.rs b/ts_control/src/tokio/map_stream.rs
+index 1d37caa..d87cd45 100644
+--- a/ts_control/src/tokio/map_stream.rs
++++ b/ts_control/src/tokio/map_stream.rs
+@@ -481,32 +481,29 @@ fn map_stream_inner(
+     reader: impl AsyncRead + Unpin,
+     watchdog: Option<MapPollWatchdog>,
+ ) -> impl Stream<Item = Result<MapFrame, crate::Error>> {
+-    // One zstd context per map poll: its decoder tables and buffers are reused across frames.
+-    futures_util::stream::unfold(
+-        Some((reader, watchdog, zrip::DecompressContext::new())),
+-        async |state| {
+-            let (mut reader, watchdog, mut zstd) = state?;
+-            match next_frame(&mut reader, watchdog.as_ref(), &mut zstd).await {
+-                Ok(Some(json)) => {
+-                    let received_at = super::netmap_cache_writer::now();
+-                    if let Some((sleep, capped)) = debug_sleep_duration(&json) {
+-                        sleep_as_requested(sleep, capped, watchdog.as_ref()).await;
+-                    }
+-                    let frame = MapFrame { json, received_at };
+-                    Some((Ok(frame), Some((reader, watchdog, zstd))))
++    // Release the zstd decode workspace between idle map-poll frames so long-lived streams
++    // do not pin Huffman/FSE/literal scratch buffers in anonymous RAM while waiting.
++    futures_util::stream::unfold(Some((reader, watchdog)), async |state| {
++        let (mut reader, watchdog) = state?;
++        match next_frame(&mut reader, watchdog.as_ref()).await {
++            Ok(Some(json)) => {
++                let received_at = super::netmap_cache_writer::now();
++                if let Some((sleep, capped)) = debug_sleep_duration(&json) {
++                    sleep_as_requested(sleep, capped, watchdog.as_ref()).await;
+                 }
+-                Ok(None) => None,
+-                Err(e) => Some((Err(e), None)),
++                let frame = MapFrame { json, received_at };
++                Some((Ok(frame), Some((reader, watchdog))))
+             }
+-        },
+-    )
++            Ok(None) => None,
++            Err(e) => Some((Err(e), None)),
++        }
++    })
+ }
+
+ /// Read and decompress the next frame. `Ok(None)`: control closed the body at a frame boundary.
+ async fn next_frame(
+     reader: &mut (impl AsyncRead + Unpin),
+     wd: Option<&MapPollWatchdog>,
+-    zstd: &mut zrip::DecompressContext,
+ ) -> Result<Option<alloc::vec::Vec<u8>>, crate::Error> {
+     let network = || crate::Error::NetworkError(crate::Operation::MapRequest);
+     let format = || {
+@@ -590,7 +587,9 @@ async fn next_frame(
+     // as-is — graceful degradation, never a silent stall, at no wire-fingerprint cost (the
+     // request is byte-identical to Go's either way). A malformed/oversized zstd frame ends the
+     // stream with an error so the caller reconnects, mirroring the other frame-read failures.
+-    let decoded = decompress_frame(zstd, buf.as_ref()).ok_or_else(format)?;
++    let mut zstd = zrip::DecompressContext::new();
++    let decoded = decompress_frame(&mut zstd, buf.as_ref()).ok_or_else(format)?;
++    drop(zstd);
+     if let Some(watchdog) = wd {
+         watchdog.frame_received();
+     }

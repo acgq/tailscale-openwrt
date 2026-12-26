@@ -73,7 +73,9 @@ pub fn harden_process() -> anyhow::Result<HardenReport> {
     {
         report.dumpable_cleared = set_undumpable();
         report.core_limit_zeroed = zero_core_limit();
-        report.memory_locked = lock_all_memory();
+        if std::env::var("TAILNETD_NO_MLOCK").as_deref() != Ok("1") {
+            report.memory_locked = lock_all_memory();
+        }
 
         tracing::info!(
             dumpable_cleared = report.dumpable_cleared,

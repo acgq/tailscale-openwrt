@@ -912,6 +912,11 @@ pub(super) fn control_server(control_url: Option<&str>) -> Result<url::Url> {
     }
 }
 
+pub(super) fn ipv6_underlay_enabled() -> bool {
+    std::env::var("TAILNETD_ENABLE_IPV6").as_deref() == Ok("1")
+        || tailscale::Config::default().enable_ipv6
+}
+
 /// [`build_config`] over a key state the caller already holds, so the key file is neither read nor
 /// written. A preflight passes a throwaway key: loading the real file can create it, or migrate a
 /// legacy one with a rename, and that rename could land over a key the node-key writer has just
@@ -923,6 +928,8 @@ pub(super) fn build_config_with_key(
     serve: &ServeConfig,
 ) -> Result<tailscale::Config> {
     let mut config = tailscale::Config::default_from_env();
+    // Keep the engine's IPv4-only default unless the operator opts in.
+    config.enable_ipv6 |= ipv6_underlay_enabled();
     config.auth_key = env_auth_key();
     config.key_state = key_state;
     config.requested_hostname = prefs.hostname.clone();

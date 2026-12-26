@@ -1,87 +1,34 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/GeiserX/tailscaled-rs/main/docs/images/banner.svg" alt="tailscaled-rs" width="100%">
-</p>
+# Tailscale Rust 路由器版 · OpenWrt
 
-<h1 align="center">tailscaled-rs</h1>
+这是一个面向 256 MB / 512 MB 内存 OpenWrt 路由器的非官方项目，以 [GeiserX/tailscaled-rs](https://github.com/GeiserX/tailscaled-rs) 为守护进程基础，使用 [GeiserX/tailscale-rs](https://github.com/GeiserX/tailscale-rs) 引擎。在 Redmi AX6 上，原有 Go 版 `tailscaled` 约占 27 MB 存储，空闲时仍占用约 22.6 MiB 的 RSS 与 Swap。本项目针对路由器的常驻内存、闪存空间和子网转发做了优化。
 
-<p align="center">
-  <a href="https://github.com/GeiserX/tailscaled-rs/releases"><img src="https://img.shields.io/github/v/release/GeiserX/tailscaled-rs" alt="Release"></a>
-  <a href="https://github.com/GeiserX/tailscaled-rs/actions/workflows/ci.yml"><img src="https://github.com/GeiserX/tailscaled-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/GeiserX/tailscaled-rs" alt="License"></a>
-  <a href="docs/how-it-works.md#status"><img src="https://img.shields.io/badge/status-experimental-orange.svg" alt="Status: experimental"></a>
-  <a href="https://owndata.club/projects/tailscale-rs/"><img src="https://owndata.club/assets/badge/member.svg" alt="Member of OwnDataClub"></a>
-</p>
+## Redmi AX6 实测
 
-An independent, from-scratch **Rust system daemon** that joins a WireGuard-based mesh
-overlay network by speaking the Tailscale control protocol — the long-running, IPC-controlled
-*daemon* layer (a `tailscaled`-shaped process) built on top of the embeddable
-[`tailscale-rs`](https://github.com/GeiserX/tailscale-rs) engine library.
+| 指标 | 原 Go 版 | Rust 路由器版 |
+| --- | ---: | ---: |
+| 守护进程二进制 | 约 27.4 MB | 约 8.15 MB（缩小约 70%） |
+| VmRSS | 15,892 KiB（约 15.5 MiB） | 约 8.8 MiB |
+| RssAnon | 未记录 | 约 2.45 MiB |
+| VmSwap | 7,296 KiB（约 7.1 MiB） | 0 KiB |
+| 空闲线程数 | 未记录 | 1 |
+| IPv6 直连 | 支持 | 支持，已验证低延迟直连 |
 
-Where `tailscale-rs` is an **embeddable library** (you link it into your own program, the way
-Go's `tsnet` works), `tailscaled-rs` is the **daemon**: a persistent background service with a
-reconcilable state machine, persisted preferences, and a local control socket that a thin CLI
-(`tnet`) talks to.
+内存是单台设备的空闲采样，会随对端数、流量和系统压力变化。阻塞任务可能临时增加线程数。直连取决于两端 IPv6 连通性与防火墙。
 
-> [!WARNING]
-> **Experimental. Not for production.** This is early-days software. The underlying engine
-> contains unaudited cryptography and carries no stability or compatibility guarantees, and the
-> daemon layer here is a young MVP. Do not rely on it for data privacy yet.
+## 实现与补丁
 
-## Features
+- **常驻内存与体积。** `TAILNETD_NO_MLOCK=1` 跳过进程内存锁定，`TAILNETD_RUNTIME=current_thread` 启用单线程 Tokio，限制阻塞池并快速回收空闲线程。[zstd 补丁](patches/engine-release-zstd-context.patch) 按帧释放解压上下文。路由器构建采用静态 musl 和体积优化，链接时裁剪约 2.08 MB 的 `.eh_frame` 等展开段，不使用 UPX。
+- **子网路由。** [本地路由排除补丁](patches/engine-exclude-local-routes.patch) 防止 table 52 接管本机发布的 LAN 或与直连网段重叠的路由。[入站子网补丁](patches/engine-tun-inbound-subnets.patch) 将发往已批准子网的流量交给内核 TUN。
+- **双栈与端点。** `TAILNETD_ENABLE_IPV6=1` 启用 IPv6 underlay。[端点补丁](patches/engine-seed-control-endpoints.patch) 让新控制会话带上已发现的端点，[诊断补丁](patches/engine-trace-endpoint-updates.patch) 记录端点更新。
+- **透明代理兼容。** 以 `tailscaled` 为实际可执行文件名，并设置 `TAILNETD_THREAD_NAME=tailscaled`，以匹配 dae / Honk 中已有的 `pname(tailscaled)` 直连规则。
+- **OpenWrt 集成。** `procd` 管理服务，UCI 保存配置，LuCI 显示运行状态并支持开关。保留 `tailscaled` / `tailscale` 命令入口，自动同步 fw4 zone、转发和 LAN 到 Tailnet 的源地址转换规则。
 
-- Joins a real tailnet non-interactively with a pre-auth key and reaches `Running`.
-- An IPN-style state machine whose reported state is derived from the live engine, so it can't drift.
-- Persisted preferences, and a LocalAPI over a Unix socket that the `tnet` CLI drives (`up`, `down`, `status`, `set`, `switch`).
-- `tnet` accepts the flag spellings Go's `tailscale` uses, and validates exit nodes and advertised routes the way Go does.
-- Declarative `--config` for headless and Kubernetes nodes, and a daemon-less `tailnetd debug` for nodes that won't come up.
-- Optional kernel-TUN mode, Tailscale SSH server and ACME certificates (`--features tun,ssh,acme`; the release binaries ship with all three).
-- `tnet install` sets it up as a systemd or launchd service; a Homebrew formula is ready.
+## 构建、部署与回滚
 
-## Quick start
+在装有 Docker 的构建机运行 [`openwrt/build-router.sh`](openwrt/build-router.sh)，生成 ARM64 静态 musl 二进制到 `openwrt/dist/`。构建脚本在独立的工作目录应用引擎补丁，根目录 Cargo 清单和锁文件沿用上游。
 
-Rust 1.95 or newer, on macOS or Linux, from a checkout of this repository:
+按 [OpenWrt 操作手册](openwrt/README-openwrt.md) 备份、试运行、安装和验证。上游同步使用 `git fetch upstream && git rebase upstream/main`，更新引擎固定版本时需检查补丁能否重放并重新构建。已有校验通过的原机备份时，运行 [`openwrt/rollback-go.sh`](openwrt/rollback-go.sh) 并传入 `root@<router-ip>` 可恢复 Go 服务和备份中的防火墙配置。
 
-```bash
-cargo build --release
-TS_RS_EXPERIMENT=this_is_unstable_software ./target/release/tailnetd
-./target/release/tnet up --authkey tskey-auth-XXXX --hostname my-node   # in another shell
-```
+## 许可证与致谢
 
-`tnet status` shows the node, and `tnet status --web` serves a live status page. [Usage](docs/usage.md) covers every flag, and [Getting started](docs/getting-started.md) installs it as a service.
-
-## Documentation
-
-- [Getting started](docs/getting-started.md): Homebrew, `tnet install`, the systemd and launchd units
-- [Usage](docs/usage.md): `tailnetd` flags, `tailnetd debug`, and what each `tnet` command and flag does
-- [How it works](docs/how-it-works.md): what works, what doesn't yet, and how the daemon and engine split
-- [Development](docs/development.md): building against a local `tailscale-rs` checkout, and the three test tiers
-- Design notes: [design](docs/DESIGN.md), [threat model](docs/THREAT_MODEL.md), [engine asks](docs/ENGINE_ASKS.md)
-
-## Legal
-
-This is an **independent, unofficial** project. It is **not affiliated with, endorsed by, or
-sponsored by Tailscale Inc.** "Tailscale" is a trademark of Tailscale Inc.; this project uses the
-name only nominatively, to describe the protocol it is compatible with. "WireGuard" is a registered
-trademark of Jason A. Donenfeld; this project implements/speaks the WireGuard protocol and is not an
-official WireGuard project.
-
-The bulk of Tailscale's own client is open source (BSD-3-Clause), and this project is offered in the
-same spirit: a permissively-licensed, community contribution that anyone — including upstream — is
-free to use, study, and build on.
-
-## Useful tools & discounts
-
-If you want to run the daemon as an always-on node, at home or on a VPS, these tools and discounts can help:
-
-- **[Seeed Studio](https://www.seeedstudio.com/?ref=z9chjIn)** — reComputer mini PCs and single-board computers to run the daemon as a node at home.
-- **[Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB)** — a Linux VPS to try the daemon as an always-on node; **up to 20% off** your first 12+ month plan (new customers, code `ZETQINFOOMAB`).
-- **[AdGuard DNS](https://adguard-dns.io?aid=138805)** — encrypted DNS filtering for every device and router on your network.
-- **[CashPilot](https://github.com/GeiserX/CashPilot)** — another project by the same author: a self-hosted dashboard that puts idle homelab hardware to work.
-- More tools and discounts across GeiserX projects: **[geiserx.github.io/referrals](https://geiserx.github.io/referrals/)**.
-
-<sub>Some links above may be affiliate links — if you use them, the author may earn a small commission at no extra cost to you, which helps keep this project maintained. Direct support: [GitHub Sponsors](https://github.com/sponsors/geiserx) · [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).</sub>
-
-## License
-
-[BSD-3-Clause](LICENSE). Portions derived from or interoperating with `tailscale-rs` retain the
-original Tailscale Inc. copyright notice, as required.
+项目主体采用 [BSD-3-Clause](LICENSE)。感谢 GeiserX、两个 Rust 上游项目的贡献者和 Tailscale Inc.。LuCI 集成参考 [GuNanOvO/openwrt-tailscale](https://github.com/GuNanOvO/openwrt-tailscale)，其许可见 [MIT 许可证](openwrt/LICENSE.luci)。上游使用说明见 [README.upstream.md](README.upstream.md)。

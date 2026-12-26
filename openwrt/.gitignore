@@ -1,0 +1,7 @@
+/dist/
+/backup-go-ax6/
+/.cache/
+/tmp/
+*.state
+*.pcap
+*.log

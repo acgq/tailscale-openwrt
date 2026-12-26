@@ -1,0 +1,28 @@
+diff --git a/ts_control/src/tokio/client.rs b/ts_control/src/tokio/client.rs
+index 578b288..2deefe9 100644
+--- a/ts_control/src/tokio/client.rs
++++ b/ts_control/src/tokio/client.rs
+@@ -2599,7 +2599,10 @@ impl ClientLoop {
+     fn on_lite_done(&mut self, result: Result<Option<tokio::time::Instant>, Error>) {
+         let lite = &mut self.m.lite;
+         match result {
+-            Ok(None) => lite.backoff.reset(),
++            Ok(None) => {
++                tracing::debug!("control acknowledged non-streaming map update");
++                lite.backoff.reset();
++            }
+             Ok(Some(deadline)) => {
+                 lite.pending = true;
+                 lite.retry = Some(Box::pin(tokio::time::sleep_until(deadline)));
+diff --git a/ts_runtime/src/control_runner.rs b/ts_runtime/src/control_runner.rs
+index 1d15b3a..d79d0b4 100644
+--- a/ts_runtime/src/control_runner.rs
++++ b/ts_runtime/src/control_runner.rs
+@@ -3994,6 +3994,6 @@ impl Message<EndpointAdvertisement> for ControlRunner {
+         let endpoints = wire_endpoints(&msg.endpoints);
+
+         tracing::debug!(
+-            n_endpoints = endpoints.len(),
++            endpoints = ?msg.endpoints,
+             "advertising endpoints to control"
+         );

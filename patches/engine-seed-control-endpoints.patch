@@ -1,0 +1,127 @@
+diff --git a/ts_runtime/src/control_runner.rs b/ts_runtime/src/control_runner.rs
+index 37596e6..1d15b3a 100644
+--- a/ts_runtime/src/control_runner.rs
++++ b/ts_runtime/src/control_runner.rs
+@@ -412,6 +412,22 @@ impl kameo::Actor for ControlRunner {
+             backend.on_startup(StartupEvent::Failed(crate::RegistrationError::from(&e)));
+             e
+         })?;
++        // The direct actor starts earlier and the bus does not replay an
++        // unchanged advertisement. Seed control from the current socket after
++        // subscribing, so a restart on a new port replaces the old endpoints.
++        match params
++            .direct
++            .ask(crate::direct::CurrentEndpointAdvertisement)
++            .await
++        {
++            Ok(Some(adv)) => {
++                client
++                    .set_endpoints(wire_endpoints(&adv.endpoints), adv.stun, adv.port_map)
++                    .await;
++            }
++            Ok(None) => {}
++            Err(error) => tracing::warn!(%error, "could not seed control endpoints"),
++        }
+         // The shutdown ends the client itself: messages queued ahead of this actor's stop must not
+         // give a registration the time to finish.
+         client.stop_on(params.env.shutdown.clone());
+diff --git a/ts_runtime/src/direct.rs b/ts_runtime/src/direct.rs
+index 31cd2f3..0c92a80 100644
+--- a/ts_runtime/src/direct.rs
++++ b/ts_runtime/src/direct.rs
+@@ -329,6 +329,24 @@ async fn bind_underlay_addr(
+     }
+ }
+
++/// Snapshot for a control runner that subscribed after the first advertisement.
++pub(crate) struct CurrentEndpointAdvertisement;
++
++impl Message<CurrentEndpointAdvertisement> for DirectManager {
++    type Reply = Option<EndpointAdvertisement>;
++
++    async fn handle(
++        &mut self,
++        _: CurrentEndpointAdvertisement,
++        _: &mut Context<Self, Self::Reply>,
++    ) -> Self::Reply {
++        self.sock.as_ref().map(|sock| {
++            let port_map = self.port_map_facets.as_ref().and_then(|rx| *rx.borrow());
++            EndpointAdvertisement::current(sock, port_map)
++        })
++    }
++}
++
+ /// Owns the direct (disco) UDP underlay and bridges it to the dataplane.
+ ///
+ /// `sock`/`transport_id` are `Option`: if the underlay UDP socket fails to bind at startup the
+@@ -337,6 +355,7 @@ async fn bind_underlay_addr(
+ /// so no peer is ever upgraded off DERP and the real origin IP cannot leak.
+ pub struct DirectManager {
+     sock: Option<Arc<MagicSock>>,
++    port_map_facets: Option<tokio::sync::watch::Receiver<Option<ts_control::PortMapFacets>>>,
+     transport_id: Option<UnderlayTransportId>,
+     /// The send-only transport that carries the UDP copy of an untrusted path
+     /// ([`run_untrusted_copies`]). `None` exactly when `transport_id` is.
+@@ -1780,6 +1799,7 @@ impl kameo::Actor for DirectManager {
+                 );
+                 return Ok(Self {
+                     sock: None,
++                    port_map_facets: None,
+                     transport_id: None,
+                     untrusted_transport_id: None,
+                     discovering: None,
+@@ -1901,7 +1921,7 @@ impl kameo::Actor for DirectManager {
+         let advertiser_env = env.clone();
+         tasks.spawn(run_advertiser(
+             sock.clone(),
+-            port_map_rx,
++            port_map_rx.clone(),
+             env.shutdown.clone(),
+             move |adv| {
+                 let env = advertiser_env.clone();
+@@ -1998,6 +2018,7 @@ impl kameo::Actor for DirectManager {
+
+         Ok(Self {
+             sock: Some(sock),
++            port_map_facets: Some(port_map_rx),
+             transport_id: Some(transport_id),
+             untrusted_transport_id: Some(untrusted_transport_id),
+             discovering: Some(discovering_tx),
+@@ -4948,6 +4969,7 @@ mod tests {
+
+         let (discovering_tx, mut discovering) = tokio::sync::mpsc::channel(CALL_ME_MAYBE_QUEUE);
+         let manager = DirectManager {
++            port_map_facets: None,
+             sock: Some(sock),
+             transport_id: None,
+             untrusted_transport_id: None,
+@@ -5057,6 +5079,29 @@ mod tests {
+         while stun.recv_from(&mut [0; 2048]).unwrap().1.port() != moved {}
+     }
+
++    #[tokio::test]
++    async fn endpoint_snapshot_seeds_a_late_control_subscriber() {
++        let (env, _shutdown) = crate::peer_tracker::tka_tests::test_env_with_shutdown();
++        let stun = ping_sink();
++        let (direct, _multiderp) = manager_with_peer(&env, &stun, 1).await;
++        let sock = direct.ask(SockHandle).await.unwrap().unwrap();
++        let snapshot = direct
++            .ask(CurrentEndpointAdvertisement)
++            .await
++            .unwrap()
++            .unwrap();
++        assert_eq!(
++            snapshot.endpoints,
++            EndpointAdvertisement::current(&sock, None).endpoints
++        );
++        assert!(
++            snapshot
++                .endpoints
++                .iter()
++                .any(|ep| ep.addr.port() == sock.local_addr().unwrap().port())
++        );
++    }
++
+     /// Without a configured port the socket is on a random one already.
+     #[tokio::test]
+     async fn randomize_client_port_without_a_fixed_port_changes_nothing() {

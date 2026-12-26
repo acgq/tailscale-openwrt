@@ -314,11 +314,61 @@ fn main() -> Result<()> {
     // fix it on the far side of the tailnet. Absent file, or a platform with none: nothing happens.
     let applied_env = tailscaled_rs::envknob::apply_disk_config();
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let mut builder = match runtime_flavor(std::env::var_os("TAILNETD_RUNTIME").as_deref())? {
+        RuntimeFlavor::MultiThread => tokio::runtime::Builder::new_multi_thread(),
+        RuntimeFlavor::CurrentThread => tokio::runtime::Builder::new_current_thread(),
+    };
+    // Tokio reads TOKIO_WORKER_THREADS when no explicit worker count is set (multi_thread only).
+    if let Some(limit) = runtime_env_size("TAILNETD_MAX_BLOCKING_THREADS")? {
+        builder.max_blocking_threads(limit);
+    }
+    if let Some(secs) = runtime_env_size("TAILNETD_BLOCKING_KEEP_ALIVE_SECS")? {
+        builder.thread_keep_alive(Duration::from_secs(secs as u64));
+    }
+    if let Some(bytes) = runtime_env_size("TAILNETD_THREAD_STACK_SIZE")? {
+        builder.thread_stack_size(bytes);
+    }
+    if let Some(name) = std::env::var_os("TAILNETD_THREAD_NAME") {
+        let name = name
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("TAILNETD_THREAD_NAME must be valid UTF-8"))?;
+        builder.thread_name(name);
+    }
+    let runtime = builder
         .enable_all()
         .build()
         .context("starting the async runtime")?;
     block_on_with_bounded_exit(runtime, run(applied_env), EXIT_BLOCKING_GRACE)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeFlavor {
+    MultiThread,
+    CurrentThread,
+}
+
+fn runtime_flavor(value: Option<&std::ffi::OsStr>) -> Result<RuntimeFlavor> {
+    match value {
+        None => Ok(RuntimeFlavor::MultiThread),
+        Some(v) if v == "multi_thread" => Ok(RuntimeFlavor::MultiThread),
+        Some(v) if v == "current_thread" => Ok(RuntimeFlavor::CurrentThread),
+        Some(_) => anyhow::bail!("TAILNETD_RUNTIME must be `multi_thread` or `current_thread`"),
+    }
+}
+
+fn runtime_env_size(name: &str) -> Result<Option<usize>> {
+    let Some(value) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    parse_runtime_size(name, &value).map(Some)
+}
+
+fn parse_runtime_size(name: &str, value: &std::ffi::OsStr) -> Result<usize> {
+    value
+        .to_str()
+        .and_then(|value| value.parse::<std::num::NonZeroUsize>().ok())
+        .map(std::num::NonZeroUsize::get)
+        .with_context(|| format!("{name} must be a positive integer"))
 }
 
 /// How long the daemon waits, once it has shut down, for blocking jobs still in flight (a key or
@@ -2744,6 +2794,43 @@ mod tests {
             assert_eq!(
                 resolve_listen_port(None, Some(non_utf8), false),
                 (None, true)
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_flavor_parses_default_and_explicit_modes() {
+        use std::ffi::OsStr;
+
+        assert_eq!(runtime_flavor(None).unwrap(), RuntimeFlavor::MultiThread);
+        assert_eq!(
+            runtime_flavor(Some(OsStr::new("multi_thread"))).unwrap(),
+            RuntimeFlavor::MultiThread
+        );
+        assert_eq!(
+            runtime_flavor(Some(OsStr::new("current_thread"))).unwrap(),
+            RuntimeFlavor::CurrentThread
+        );
+        for bad in ["", "single", "MULTI_THREAD", "current"] {
+            assert!(
+                runtime_flavor(Some(OsStr::new(bad))).is_err(),
+                "expected error for TAILNETD_RUNTIME={bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_runtime_size_rejects_zero_and_non_numbers() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            parse_runtime_size("TAILNETD_BLOCKING_KEEP_ALIVE_SECS", OsStr::new("5")).unwrap(),
+            5
+        );
+        for bad in ["", "0", "-1", "abc"] {
+            assert!(
+                parse_runtime_size("TAILNETD_BLOCKING_KEEP_ALIVE_SECS", OsStr::new(bad)).is_err(),
+                "expected error for size={bad:?}"
             );
         }
     }

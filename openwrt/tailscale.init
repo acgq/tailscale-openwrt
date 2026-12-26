@@ -1,0 +1,163 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=80
+STOP=20
+EXTRA_COMMANDS="firewall_sync"
+EXTRA_HELP="        firewall_sync  Reconcile the Tailscale firewall zone and forwarding"
+
+socket=/var/run/tailscale/tailscaled.sock
+
+load_settings() {
+    config_load tailscale
+    config_get_bool enabled settings enabled 1
+    config_get_bool service_enabled settings service_enabled 1
+    config_get port settings port 41641
+    config_get fw_mode settings fw_mode nftables
+    config_get_bool log_stdout settings log_stdout 0
+    config_get_bool log_stderr settings log_stderr 1
+}
+
+uci_set_if_changed() {
+    [ "$(uci -q get "$1")" = "$2" ] || uci set "$1=$2"
+}
+
+allow_forward() {
+    local section="$1" source="$2" destination="$3" allow=0
+    case " $access " in *" $section "*) allow=1;; esac
+    uci_set_if_changed "firewall.$section" forwarding &&
+    uci_set_if_changed "firewall.$section.src" "$source" &&
+    uci_set_if_changed "firewall.$section.dest" "$destination" &&
+    uci_set_if_changed "firewall.$section.enabled" "$allow"
+}
+
+firewall_sync() {
+    local access lan_masq=0 lan_subnet
+    config_load tailscale
+    config_get access settings access 'lan_ac_ts ts_ac_lan'
+    [ -z "$(uci changes firewall)" ] || {
+        logger -t tailscale 'Resolve pending firewall UCI changes before synchronizing Tailscale'
+        return 1
+    }
+    case " $access " in *" lan_ac_ts "*) lan_masq=1;; esac
+    if [ "$lan_masq" = 1 ]; then
+        config_get lan_subnet settings lan_masq_src
+        if [ -z "$lan_subnet" ]; then
+            . /lib/functions/network.sh
+            network_get_subnet lan_subnet lan || {
+                logger -t tailscale 'Set tailscale.settings.lan_masq_src to the LAN IPv4 CIDR'
+                return 1
+            }
+        fi
+        uci_set_if_changed firewall.tszone.masq_src "$lan_subnet" || return 1
+    fi
+    uci_set_if_changed firewall.tszone zone &&
+    uci_set_if_changed firewall.tszone.name tailscale &&
+    uci_set_if_changed firewall.tszone.device tailscale0 &&
+    uci_set_if_changed firewall.tszone.input ACCEPT &&
+    uci_set_if_changed firewall.tszone.output ACCEPT &&
+    uci_set_if_changed firewall.tszone.forward ACCEPT &&
+    uci_set_if_changed firewall.tszone.mtu_fix 1 &&
+    uci_set_if_changed firewall.tszone.masq "$lan_masq" &&
+    allow_forward lan_ac_ts lan tailscale &&
+    allow_forward ts_ac_lan tailscale lan &&
+    allow_forward ts_ac_wan tailscale wan || return 1
+    if [ -n "$(uci changes firewall)" ]; then
+        fw4 check >/dev/null && uci commit firewall && /etc/init.d/firewall reload
+    fi
+}
+
+append_route() {
+    [ -z "$1" ] || routes="${routes:+$routes,}$1"
+}
+
+apply_settings() {
+    local routes= hostname accept_dns accept_routes advertise_exit_node dns_mode
+    local shields_up ssh nosnat disable_snat disable_fw exit_node allow_lan
+    config_load tailscale
+    config_get hostname settings hostname
+    config_get_bool accept_dns settings accept_dns 0
+    config_get_bool accept_routes settings accept_routes 0
+    config_get_bool advertise_exit_node settings advertise_exit_node 0
+    config_get dns_mode settings dns_mode
+    config_get_bool shields_up settings shields_up 0
+    config_get_bool ssh settings ssh 0
+    config_get_bool disable_snat settings disable_snat_subnet_routes 0
+    config_get_bool nosnat settings nosnat "$disable_snat"
+    config_get_bool disable_fw settings disable_fw_config 0
+    config_get exit_node settings exit_node
+    config_get_bool allow_lan settings exit_node_allow_lan_access 0
+    case "$dns_mode" in magicdns) accept_dns=1;; disabled|openwrt_forward) accept_dns=0;; esac
+    config_list_foreach settings advertise_routes append_route
+    if [ -z "$routes" ]; then
+        config_get routes settings advertise_routes
+        if [ -z "$routes" ] && ! uci -q get tailscale.settings.advertise_routes >/dev/null; then
+            config_list_foreach settings subnet_routes append_route
+        fi
+    fi
+    routes=$(printf '%s' "$routes" | tr -d '[:space:]')
+    local mode=on
+    [ "$disable_fw" = 0 ] || mode=off
+    /usr/sbin/tailscale set "--hostname=$hostname" "--accept-dns=$accept_dns" \
+        "--accept-routes=$accept_routes" "--advertise-exit-node=$advertise_exit_node" \
+        "--advertise-routes=$routes" "--exit-node=$exit_node" \
+        "--exit-node-allow-lan-access=$allow_lan" "--shields-up=$shields_up" \
+        "--ssh=$ssh" "--snat-subnet-routes=$((1 - nosnat))" "--netfilter-mode=$mode"
+}
+
+start_service() {
+    load_settings
+    [ "$enabled$service_enabled" = 11 ] || return 0
+    case "$port" in ''|*[!0-9]*) return 1;; esac
+    [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+    case "$fw_mode" in nftables|iptables) ;; *) return 1;; esac
+    [ -c /dev/net/tun ] || return 1
+    firewall_sync || return 1
+    umask 077
+    mkdir -p /etc/tailnetd /var/run/tailscale || return 1
+    chmod 0700 /etc/tailnetd /var/run/tailscale || return 1
+    procd_open_instance main
+    procd_set_param command /usr/sbin/tailscaled --statedir /etc/tailnetd \
+        --socket "$socket" --tun tailscale0 --port "$port"
+    procd_set_param env TS_RS_EXPERIMENT=this_is_unstable_software \
+        TS_DEBUG_FIREWALL_MODE="$fw_mode" TAILNETD_NO_MLOCK=1 TAILNETD_ENABLE_IPV6=1 \
+        TAILNETD_THREAD_NAME=tailscaled TAILNETD_RUNTIME=current_thread \
+        TAILNETD_MAX_BLOCKING_THREADS=2 TAILNETD_BLOCKING_KEEP_ALIVE_SECS=5 \
+        TAILNETD_THREAD_STACK_SIZE=524288 TS_DISABLE_PORTMAPPER=1 \
+        PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    procd_set_param respawn 3600 5 5
+    procd_set_param term_timeout 30
+    procd_set_param stdout "$log_stdout"
+    procd_set_param stderr "$log_stderr"
+    procd_close_instance
+}
+
+service_started() {
+    load_settings
+    [ "$enabled$service_enabled" = 11 ] || return 0
+    local i=0
+    while [ "$i" -lt 30 ]; do
+        if [ -S "$socket" ]; then
+            apply_settings && return 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+    logger -t tailscale 'Could not reconcile UCI preferences'
+    return 1
+}
+
+reload_service() {
+    load_settings
+    if [ "$enabled$service_enabled" = 11 ]; then
+        enable
+        start
+    else
+        disable
+        stop
+    fi
+}
+
+service_triggers() {
+    procd_add_reload_trigger tailscale
+}

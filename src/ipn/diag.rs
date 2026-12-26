@@ -531,7 +531,7 @@ pub(super) async fn netcheck(
     bind: tailscale::ProbeBindConfig,
 ) -> Response {
     // As the engine's own probes: a node that uses no IPv6 sends none.
-    let enable_ipv6 = tailscale::Config::default().enable_ipv6;
+    let enable_ipv6 = super::config::ipv6_underlay_enabled();
     if let Some(address) = bind.bind_address.filter(|a| a.is_ipv6() && !enable_ipv6) {
         return Response::Error {
             message: format!(

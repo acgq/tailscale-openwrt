@@ -1,0 +1,248 @@
+diff --git a/ts_host_net/src/linux.rs b/ts_host_net/src/linux.rs
+index a8fe89e..5a5be73 100644
+--- a/ts_host_net/src/linux.rs
++++ b/ts_host_net/src/linux.rs
+@@ -655,6 +655,19 @@ mod imp {
+         }
+     }
+
++    /// Kernel-connected prefixes on another device in the main table.
++    pub(super) fn connected_prefixes(rows: &str, tun: &str) -> Vec<IpNet> {
++        rows.lines()
++            .filter_map(|row| {
++                let mut fields = row.split_whitespace();
++                let prefix = fields.next()?.parse().ok()?;
++                let fields: Vec<_> = fields.collect();
++                let dev = fields.windows(2).find(|pair| pair[0] == "dev")?[1];
++                (dev != tun && !fields.contains(&"via")).then_some(prefix)
++            })
++            .collect()
++    }
++
+     /// The `ip(8)` operations [`LinuxHostNet`] needs. The host runs real commands; tests record.
+     pub(super) trait IpOps {
+         /// Whether `ip <family> rule` works, i.e. the kernel has policy routing for that family
+@@ -665,6 +678,7 @@ mod imp {
+         fn claim(&self, families: &[Family]) -> Result<(PolicyLease, Vec<IpNet>), HostNetError>;
+         /// Inspect table 52 for `family` under a lease already held, as [`Self::claim`] does.
+         fn inspect(&self, family: Family) -> Result<Vec<IpNet>, HostNetError>;
++        fn connected(&self, family: Family, tun: &str) -> Result<Vec<IpNet>, HostNetError>;
+         fn route_add(&self, if_name: &str, net: &IpNet, table: &str) -> Result<(), HostNetError>;
+         /// Add a route without replacing one already there for the prefix ([`route_add_argv`]).
+         fn route_add_new(
+@@ -1015,6 +1029,13 @@ mod imp {
+             let policy_routing = self.claim_with(routes, v6_usable, ops)?;
+             let exit = routes.routed.iter().any(|net| net.prefix_len() == 0)
+                 || routes.routed_v6.iter().any(|net| net.prefix_len() == 0);
++            let mut connected = Vec::new();
++            if policy_routing {
++                connected.extend(ops.connected(Family::V4, &routes.if_name)?);
++                if v6_usable {
++                    connected.extend(ops.connected(Family::V6, &routes.if_name)?);
++                }
++            }
+             let mut added_rules = false;
+             if policy_routing && !self.rules_complete() {
+                 for family in self.families.clone() {
+@@ -1065,6 +1086,16 @@ mod imp {
+
+             let include_v6 = self.v6_routed(v6_usable);
+             let table = self.route_table();
++            let mut filtered = routes.clone();
++            let keep = |route: IpNet| {
++                route.prefix_len() == 0
++                    || !connected
++                        .iter()
++                        .any(|local| local.contains(&route.addr()) || route.contains(&local.addr()))
++            };
++            filtered.routed.retain(|route| keep(IpNet::V4(*route)));
++            filtered.routed_v6.retain(|route| keep(IpNet::V6(*route)));
++            let routes = &filtered;
+             let required = expand_all_routes(routes, include_v6);
+             // Every prefix routed into the TUN in table 52: required, then best-effort LAN.
+             let tun: Vec<IpNet> = if policy_routing {
+@@ -1819,6 +1850,31 @@ mod imp {
+             inspect_policy_table(family)
+         }
+
++        fn connected(&self, family: Family, tun: &str) -> Result<Vec<IpNet>, HostNetError> {
++            let output = Command::new(IP_BIN)
++                .args([
++                    family.flag(),
++                    "-o",
++                    "route",
++                    "show",
++                    "table",
++                    "main",
++                    "proto",
++                    "kernel",
++                ])
++                .output()?;
++            if !output.status.success() {
++                return Err(HostNetError::Route(format!(
++                    "cannot read connected main-table routes: {}",
++                    String::from_utf8_lossy(&output.stderr).trim()
++                )));
++            }
++            Ok(connected_prefixes(
++                &String::from_utf8_lossy(&output.stdout),
++                tun,
++            ))
++        }
++
+         fn route_add(&self, if_name: &str, net: &IpNet, table: &str) -> Result<(), HostNetError> {
+             run_ip(&route_replace_argv(if_name, net, table))
+         }
+@@ -2818,6 +2874,7 @@ mod tests {
+         fail_addr_add: std::cell::Cell<bool>,
+         fail_addr_del: std::cell::Cell<bool>,
+         table_dump: &'static [u8],
++        connected_v4: &'static str,
+         /// Model of table 52: prefix -> `"unicast"` (a TUN route) or `"throw"`. Each successful
+         /// add replaces the entry, as `ip route replace` does; a successful delete removes only
+         /// a route of its own kind.
+@@ -2933,6 +2990,13 @@ mod tests {
+             imp::check_policy_table(family, true, self.table_dump, "")
+         }
+
++        fn connected(&self, family: Family, tun: &str) -> Result<Vec<IpNet>, HostNetError> {
++            Ok(match family {
++                Family::V4 => imp::connected_prefixes(self.connected_v4, tun),
++                Family::V6 => Vec::new(),
++            })
++        }
++
+         fn route_add_new(&self, iface: &str, net: &IpNet, table: &str) -> Result<(), HostNetError> {
+             self.log
+                 .borrow_mut()
+@@ -3080,6 +3144,32 @@ mod tests {
+     /// once, clears rules a crashed run left, adds the rules, then the routes
+     /// in table 52. Later applies touch only routes. Teardown (Go `Close`,
+     /// lines 391-421) removes the rules and then the routes.
++    #[test]
++    fn connected_lan_stays_out_of_table_52() {
++        let fake = FakeIp {
++            connected_v4: "192.168.10.0/24 dev br-lan proto kernel scope link src 192.168.10.1",
++            ..Default::default()
++        };
++        fake.policy.set(true);
++        let desired = routes(
++            [
++                "192.168.10.0/24",
++                "192.168.10.128/25",
++                "192.168.0.0/20",
++                "192.168.31.0/24",
++                "192.168.50.0/24",
++            ]
++            .map(|prefix| prefix.parse().unwrap())
++            .to_vec(),
++        );
++        let mut host = LinuxHostNet::new();
++        host.apply_routes_with(&desired, false, &fake).unwrap();
++        assert_eq!(
++            fake.kernel(),
++            ["192.168.31.0/24 unicast", "192.168.50.0/24 unicast"]
++        );
++    }
++
+     #[test]
+     fn policy_rules_replace_stale_ones_once_and_go_before_teardown_routes() {
+         let fake = FakeIp::default();
+diff --git a/ts_runtime/src/tun_actor.rs b/ts_runtime/src/tun_actor.rs
+index b115f2a..27d57e6 100644
+--- a/ts_runtime/src/tun_actor.rs
++++ b/ts_runtime/src/tun_actor.rs
+@@ -697,22 +697,10 @@ pub(crate) fn host_routes_from_node(
+         }
+     };
+
+-    // Self-node fold: its own non-`/0` accepted routes. Subnet routes are gated on
+-    // `--accept-routes`; non-self host routes are always installed. A self-node `/0` is NOT
+-    // installed here — host default routes are governed strictly by `exit_node` below.
++    // The self node's AllowedIPs describe what peers may send to us.
++    // Only peer routes belong in the host's outbound TUN routing table.
+     let mut routed: Vec<ipnet::Ipv4Net> = Vec::new();
+     let mut routed_v6: Vec<ipnet::Ipv6Net> = Vec::new();
+-    for route in &node.accepted_routes {
+-        if route.prefix_len() == 0 {
+-            continue;
+-        }
+-        if accept_routes || !node.is_subnet_route(route) {
+-            match route {
+-                ipnet::IpNet::V4(v4) => push_v4(&mut routed, *v4),
+-                ipnet::IpNet::V6(v6) => push_v6(&mut routed_v6, *v6),
+-            }
+-        }
+-    }
+
+     // Peer fold: the union of every peer's non-`/0` AllowedIPs, filtered by `routes_to_install`
+     // (the peer's `/32` and `/128` always, subnets gated on `accept_routes`, expired peers
+@@ -3669,21 +3657,17 @@ pub(crate) mod tests {
+         })
+     }
+
+-    /// With `accept_routes` set, the routed set carries the self node's advertised subnet `/24` but
+-    /// never the self `/32` (the device builder owns the on-link prefix) and never the self node's
+-    /// own `/0` (the host `/0` is now keyed on the selected exit PEER, not the self node — see the
+-    /// per-peer-`/0` tests below). This is the post-fix asymmetry fix: a self-node `/0` echo is
+-    /// ignored.
++    /// Self advertisements and addresses are never outbound routes.
+     #[test]
+-    fn host_routes_includes_self_subnet_excludes_self_and_self_default() {
++    fn host_routes_excludes_self_subnet_address_and_default() {
+         let node = fixture_node();
+         let routes = host_routes_from_node(&node, None, "utun9".to_owned(), true, None, false);
+
+         assert_eq!(routes.if_name, "utun9");
+         assert_eq!(routes.self_v4, "100.64.0.1/32".parse::<Ipv4Net>().unwrap());
+         assert!(
+-            routes.routed.contains(&"192.168.1.0/24".parse().unwrap()),
+-            "self-advertised subnet /24 must be routed when accept_routes is set"
++            !routes.routed.contains(&"192.168.1.0/24".parse().unwrap()),
++            "self-advertised subnet /24 must stay out of outbound routing"
+         );
+         assert!(
+             !routes.routed.contains(&"0.0.0.0/0".parse().unwrap()),
+@@ -3760,8 +3744,8 @@ pub(crate) mod tests {
+             "adding a v6 subnet to the self node must not change the v4 routed set"
+         );
+         assert!(
+-            routes_v6.routed_v6.contains(&self_v6_subnet),
+-            "self v6 subnet must appear in routed_v6 when accept_routes is true"
++            !routes_v6.routed_v6.contains(&self_v6_subnet),
++            "self v6 subnet must stay out of outbound routing"
+         );
+         let routes_v6_no_accept =
+             host_routes_from_node(&node_v6, None, "utun9".to_owned(), false, None, false);
+@@ -4198,8 +4182,8 @@ pub(crate) mod tests {
+             "a peer's advertised subnet route is not part of the collapse"
+         );
+         assert!(
+-            routes.routed.contains(&"192.168.1.0/24".parse().unwrap()),
+-            "the self node's advertised subnet route is not part of the collapse"
++            !routes.routed.contains(&"192.168.1.0/24".parse().unwrap()),
++            "self subnet stays out of outbound routing"
+         );
+         assert!(
+             routes.routed.contains(&"0.0.0.0/0".parse().unwrap()),
+@@ -5166,16 +5150,15 @@ pub(crate) mod tests {
+         // The duplicate service advertisement cannot push one peer past the threshold.
+         let mut db = PeerDb::default();
+         let a_id = db.upsert(&a);
+-        let subnet: Ipv4Net = "192.168.1.0/24".parse().unwrap();
+-        assert_eq!(routes(&db), [subnet, a.tailnet_address.ipv4, service]);
++        assert_eq!(routes(&db), [a.tailnet_address.ipv4, service]);
+         let b_id = db.upsert(&b);
+-        assert_eq!(routes(&db), [subnet, cgnat, service]);
++        assert_eq!(routes(&db), [cgnat, service]);
+
+         // Withdraw the advertising peer, then the last peer. Only peer routes go away.
+         db.remove_peer(a_id).unwrap();
+-        assert_eq!(routes(&db), [subnet, b.tailnet_address.ipv4, service]);
++        assert_eq!(routes(&db), [b.tailnet_address.ipv4, service]);
+         db.remove_peer(b_id).unwrap();
+-        assert_eq!(routes(&db), [subnet, service]);
++        assert_eq!(routes(&db), [service]);
+     }
+
+     #[test]
