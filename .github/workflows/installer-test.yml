@@ -1,0 +1,22 @@
+name: Installer test
+on:
+  pull_request:
+    paths:
+      - 'openwrt/install.sh'
+      - 'openwrt/test-installer.py'
+      - '.github/workflows/installer-test.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'openwrt/install.sh'
+      - 'openwrt/test-installer.py'
+      - '.github/workflows/installer-test.yml'
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: sh -n openwrt/install.sh
+      - run: python3 openwrt/test-installer.py
