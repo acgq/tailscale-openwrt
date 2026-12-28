@@ -35,10 +35,14 @@ curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh |
-  VERSION=v0.72.0-openwrt.1 GITHUB_PROXY=https://proxy.example.com sh
+  VERSION=v0.72.0-openwrt.4 GITHUB_PROXY=https://proxy.example.com sh
 ```
 
-也可从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载对应架构的 `.ipk` 或 `.tar.gz`，并用同一发布页的 `SHA256SUMS` 校验。支持 `aarch64_cortex-a53`、`aarch64_generic` 和 `x86_64`。使用 opkg 的系统可在备份并卸载冲突的 Go 软件包后运行 `opkg install ./tailscale-openwrt_<version>_<arch>.ipk`。使用 apk 的系统可通过上述脚本安装 tar.gz。脚本不会覆盖包管理器管理的 Tailscale 二进制及服务文件：原有 Go 或 Rust 软件包须先按操作手册备份并卸载，再安装 tar.gz；不要强制覆盖或忽略依赖。仅识别既有兼容的 LuCI 布局，其他 LuCI 实现不修改。
+从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载发布包，并用同页的 `SHA256SUMS` 校验。支持 `aarch64_cortex-a53`、`aarch64_generic` 和 `x86_64`。
+
+- **opkg 路由器**：备份配置和原服务后，在 LuCI 的「系统 → 软件」选择「上传软件包」，先上传对应架构的 `tailscale-openwrt_<version>_<arch>.ipk`，再按需上传同版本的 `luci-app-tailscale-openwrt_<version>_all.ipk`。两个包分别接管原 Go 软件包和 community LuCI。首次迁移请通过本地 LAN 管理，安装会重启 Tailscale。
+- **使用 apk 的 OpenWrt 25.12 路由器**：使用上面的一行安装命令下载 `.tar.gz`。apk 无法安装 `.ipk`。安装脚本识别常见 LuCI Tailscale 包名和已有的 LuCI 文件，并在检测到时更新适配文件。 非包管理安装保留原有迁移保护，使用脚本前先按操作手册备份并卸载包管理器管理的 Go 或 Rust 核心包。
+
 
 非包管理的安装可重复运行脚本升级，保留现有 UCI 配置、身份状态以及服务开机启用/运行状态。首次安装 tar.gz 不自动打开服务或转发，按操作手册配置后启用。安装前会备份相关文件、身份目录及服务状态，并生成校验清单；默认备份到 `/tmp`，重启会清空，须及时私密复制到其他设备，也可通过 `BACKUP_DIR` 指定已有的存储目录，`WORK_DIR` 指定解包目录。Go 状态无法直接供 Rust 使用，首次迁移可能需要运行 `tailscale up` 登录。
 

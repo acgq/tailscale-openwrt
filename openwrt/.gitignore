@@ -1,5 +1,5 @@
 /dist/
-/backup-go-ax6/
+/backup-go-*/
 /.cache/
 /tmp/
 *.state

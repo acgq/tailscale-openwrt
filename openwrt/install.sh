@@ -21,6 +21,10 @@ for package in tailscale tailscale-openwrt; do
 done
 # Alternate packages may own the same paths (e.g. tailscale variants).
 for path in /usr/sbin/tailscaled /usr/sbin/tailscale /usr/sbin/tnet /etc/init.d/tailscale /etc/init.d/tailscale-settings; do
+    if [ "$path" = /etc/init.d/tailscale-settings ] &&
+       { installed luci-app-tailscale || installed luci-app-tailscale-community || installed luci-app-tailscale-openwrt; }; then
+        continue
+    fi
     if exists "$path"; then
         if { command -v opkg >/dev/null && opkg search "$path" 2>/dev/null | grep -q ' - '; } ||
            { command -v apk >/dev/null && apk info --who-owns "$path" >/dev/null 2>&1; }; then
@@ -110,15 +114,16 @@ available=$(df -Pk "$overlay" | awk 'NR == 2 { print $4 }')
 
 files='usr/sbin/tailscaled usr/sbin/tnet usr/sbin/tailscale etc/init.d/tailscale etc/init.d/tailscale-settings'
 luci=0
-# Upgrade the exact GuNanOvO-compatible integration only if both files exist.
-if installed luci-app-tailscale; then
-    if [ -f /usr/share/rpcd/ucode/tailscale.uc ] && [ -f /www/luci-static/resources/view/tailscale.js ]; then
-        luci=1
-        files="$files usr/share/rpcd/ucode/tailscale.uc www/luci-static/resources/view/tailscale.js"
-        printf '%s\n' 'Existing LuCI integration will be patched; re-run this installer after any LuCI package update.'
-    else
-        printf '%s\n' 'Unrecognized LuCI layout; leaving LuCI files unchanged.'
-    fi
+if installed luci-app-tailscale || installed luci-app-tailscale-community ||
+   installed luci-app-tailscale-openwrt ||
+   [ -f /usr/share/rpcd/ucode/tailscale.uc ] ||
+   [ -f /www/luci-static/resources/view/tailscale.js ]; then
+    luci=1
+    files="$files usr/share/rpcd/ucode/tailscale.uc www/luci-static/resources/view/tailscale.js"
+    for path in usr/share/luci/menu.d/luci-app-tailscale-community.json usr/share/rpcd/acl.d/luci-app-tailscale-community.json; do
+        [ ! -f "$work/data/$path" ] || files="$files $path"
+    done
+    printf '%s\n' 'Existing LuCI integration will be patched; re-run this installer after any LuCI package update.'
 fi
 config=etc/config/tailscale
 # Never replace an existing configuration, including a symlink.

@@ -44,9 +44,9 @@ jobs:
           done
           if [ "$TARGET_ARCH" = aarch64 ]; then
             openwrt/package-release.sh "$TAG" aarch64_cortex-a53 openwrt/dist release
-            openwrt/package-release.sh "$TAG" aarch64_generic openwrt/dist release
+            PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" aarch64_generic openwrt/dist release
           else
-            openwrt/package-release.sh "$TAG" x86_64 openwrt/dist release
+            PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" x86_64 openwrt/dist release
           fi
       - uses: actions/upload-artifact@v4
         with:
