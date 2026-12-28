@@ -1,4 +1,18 @@
-# Redmi AX6 OpenWrt trial and cutover
+# OpenWrt installation and historical Redmi AX6 trial
+
+## General installation and migration
+
+Use the public tarball installer on ARM64 or x86-64 OpenWrt with fw4, full iproute2, nft, curl, sha256sum, UCI, jsonfilter and kmod-tun. Test from a LAN SSH session, not over the daemon being replaced. The installer validates the archive and stages its files before stopping any daemon.
+
+If a package manager owns the existing Tailscale binaries or service scripts, first record the exact installed packages and versions (including LuCI), preserve the original installation packages, and copy /etc/config/tailscale, /etc/config/firewall, /etc/tailscale and /etc/tailnetd if present to private off-router storage. Record which services are enabled and running; the Go state is not compatible with Rust. Stop the old service and remove the conflicting packages with the system package manager; do not force removal or violate package dependencies. If dependent LuCI packages must also be removed, keep their original packages and reinstall only if compatible. Restore the intended UCI config only after checking it for the new daemon. The tar installer does not overwrite package-managed core files. Use IPK via opkg only on a compatible package manager/architecture.
+
+Fresh tarball installs deliberately start disabled and with no automatic LAN forwarding. Review firewall zones and interface names; firewall_sync currently expects LAN and WAN zones named lan and wan. If the LAN network is named differently, set tailscale.settings.lan_masq_src explicitly to the desired IPv4 CIDR before enabling LAN-to-tailnet access. Custom zones require manual firewall configuration; do not enable automatic forwarding until the intended scopes have been verified. Set the intended UCI preferences (enabled and service_enabled to 1 to activate), then enable/start both tailscale and tailscale-settings services. Login explicitly using tailscale up.
+
+For unmanaged upgrades, the installer records prior boot and running status, preserves UCI and state files, and backs up touched paths plus both identity directories and firewall config in a private directory printed during installation. Copy the directory off the router before reboot (or set BACKUP_DIR to an existing suitable mounted directory). To restore after an unsuccessful cutover, use LAN SSH: stop both Rust services and verify the daemon exits; verify SHA256SUMS in the original backup before changing anything. Inspect PRESENT/ABSENT and SERVICES; extract files.tar at the root only on the original router after checking the members, remove only newly introduced files listed in ABSENT if appropriate (do not delete identity directories containing new state), restore the recorded boot and running status, and reload the validated firewall. If migrating a package-managed installation, reinstall the exact original packages via its package manager and restore the separately saved state/config instead. Do not copy another router’s identity.
+
+## Historical AX6 trial notes
+
+The remainder records the original single-device development trial and measurements, not a generic command sequence for another board.
 
 Use a LAN SSH session to `root@<router-ip>`. The Rust engine and the Go daemon share Linux policy routing table 52, rule priorities, and netfilter chain names. Use one active kernel-TUN daemon at a time in the router's network namespace.
 
@@ -174,9 +188,4 @@ LAN-to-tailnet traffic, scoped to the IPv4 subnet of the OpenWrt
 network named `lan`. Set `tailscale.settings.lan_masq_src` to the LAN CIDR
 when that network uses a different name. This Kwrt fw4 build renders IPv4 zone NAT as
 `fullcone` when the global fullcone setting is enabled. Reloading fw4
-recreates the rule. The original Go files and LuCI integration are in
-the git-ignored `openwrt/backup-go-ax6/` directory.
-
-Run `openwrt/rollback-go.sh 'root@<router-ip>'` from the Mac to restore the verified backup
-and start Go. Rollback restores the saved firewall and Tailscale UCI
-files, including their cutover-time contents. Keep the backup private.
+recreates the rule. The original AX6 backup was local to that development trial; use your own device backup as described above. Keep it private.

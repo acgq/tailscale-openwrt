@@ -25,7 +25,7 @@
 
 ## 安装发布包
 
-在 OpenWrt 上以 root 执行。路由器需要 fw4、`kmod-tun` 和 `curl`。
+在 OpenWrt 上以 root 执行。路由器需要 fw4、`kmod-tun`、完整 iproute2、nft、UCI、jsonfilter 和 curl。建议从 LAN SSH 操作；支持 ARM64 和 x86-64，不绑定特定机型。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh | sh
@@ -38,15 +38,15 @@ curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt
   VERSION=v0.72.0-openwrt.1 GITHUB_PROXY=https://proxy.example.com sh
 ```
 
-也可从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载对应架构的 `.ipk` 或 `.tar.gz`，并用同一发布页的 `SHA256SUMS` 校验。支持 `aarch64_cortex-a53`、`aarch64_generic` 和 `x86_64`。使用 opkg 的系统可在备份并卸载冲突的 Go 软件包后运行 `opkg install ./tailscale-openwrt_<version>_<arch>.ipk`。使用 apk 的系统可通过上述脚本安装 tar.gz。脚本仅在已安装 `luci-app-tailscale` 时更新 LuCI 文件。
+也可从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载对应架构的 `.ipk` 或 `.tar.gz`，并用同一发布页的 `SHA256SUMS` 校验。支持 `aarch64_cortex-a53`、`aarch64_generic` 和 `x86_64`。使用 opkg 的系统可在备份并卸载冲突的 Go 软件包后运行 `opkg install ./tailscale-openwrt_<version>_<arch>.ipk`。使用 apk 的系统可通过上述脚本安装 tar.gz。脚本不会覆盖包管理器管理的 Tailscale 二进制及服务文件：原有 Go 或 Rust 软件包须先按操作手册备份并卸载，再安装 tar.gz；不要强制覆盖或忽略依赖。仅识别既有兼容的 LuCI 布局，其他 LuCI 实现不修改。
 
-升级可重新运行脚本。脚本保留现有 UCI 配置以及 Rust 认证状态，并将替换前的文件备份到 `/tmp`。重启会清空该临时备份，正式迁移前请参照下文制作离机备份。Go 状态无法直接供 Rust 使用，首次迁移可能需要运行 `tailscale up` 登录。
+非包管理的安装可重复运行脚本升级，保留现有 UCI 配置、身份状态以及服务开机启用/运行状态。首次安装 tar.gz 不自动打开服务或转发，按操作手册配置后启用。安装前会备份相关文件、身份目录及服务状态，并生成校验清单；默认备份到 `/tmp`，重启会清空，须及时私密复制到其他设备，也可通过 `BACKUP_DIR` 指定已有的存储目录，`WORK_DIR` 指定解包目录。Go 状态无法直接供 Rust 使用，首次迁移可能需要运行 `tailscale up` 登录。
 
 ## 构建、部署与回滚
 
 在装有 Docker 的构建机运行 [`openwrt/build-router.sh`](openwrt/build-router.sh)，生成 ARM64 静态 musl 二进制到 `openwrt/dist/`。构建脚本在独立的工作目录应用引擎补丁，根目录 Cargo 清单和锁文件沿用上游。
 
-按 [OpenWrt 操作手册](openwrt/README-openwrt.md) 备份、试运行、安装和验证。上游同步使用 `git fetch upstream && git rebase upstream/main`，更新引擎固定版本时需检查补丁能否重放并重新构建。已有校验通过的原机备份时，运行 [`openwrt/rollback-go.sh`](openwrt/rollback-go.sh) 并传入 `root@<router-ip>` 可恢复 Go 服务和备份中的防火墙配置。
+按 [OpenWrt 操作手册](openwrt/README-openwrt.md) 备份、试运行、安装和验证。上游同步使用 `git fetch upstream && git rebase upstream/main`，更新引擎固定版本时需检查补丁能否重放并重新构建。恢复使用实际设备保存的备份或原软件包，不依赖某台 AX6 的固定恢复脚本。
 
 ## 许可证与致谢
 
