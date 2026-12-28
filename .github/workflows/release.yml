@@ -29,7 +29,7 @@ jobs:
       TARGET_ARCH: ${{ matrix.arch }}
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - name: Run router regression tests
@@ -48,7 +48,7 @@ jobs:
           else
             PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" x86_64 openwrt/dist release
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: openwrt-${{ matrix.arch }}
           path: |
@@ -65,7 +65,7 @@ jobs:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: openwrt-*
           merge-multiple: true
