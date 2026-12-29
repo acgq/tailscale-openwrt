@@ -36,28 +36,58 @@ jobs:
         run: openwrt/build-router.sh --test
       - name: Build static musl binaries
         run: openwrt/build-router.sh
-      - name: Verify and package
+      - name: Verify binaries
         run: |
           file openwrt/dist/tailnetd openwrt/dist/tnet
           for binary in openwrt/dist/tailnetd openwrt/dist/tnet; do
             if readelf -l -d "$binary" | grep -E 'INTERP|NEEDED'; then exit 1; fi
           done
-          if [ "$TARGET_ARCH" = aarch64 ]; then
-            openwrt/package-release.sh "$TAG" aarch64_cortex-a53 openwrt/dist release
-            PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" aarch64_generic openwrt/dist release
-          else
-            PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" x86_64 openwrt/dist release
-          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: openwrt-${{ matrix.arch }}
+          name: binaries-${{ matrix.arch }}
+          path: |
+            openwrt/dist/tailnetd
+            openwrt/dist/tnet
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: binaries
+      - name: Fetch pinned OpenWrt APK host tools
+        run: openwrt/fetch-apk-host.sh "$RUNNER_TEMP/openwrt-apk"
+      - name: Test native packages
+        run: APK_HOST="$RUNNER_TEMP/openwrt-apk/staging_dir/host" python3 openwrt/test-packages.py
+      - name: Package both formats
+        env:
+          APK_HOST: ${{ runner.temp }}/openwrt-apk/staging_dir/host
+        run: |
+          chmod +x binaries/binaries-*/*
+          openwrt/package-release.sh "$TAG" aarch64_cortex-a53 binaries/binaries-aarch64 release
+          PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" aarch64_generic binaries/binaries-aarch64 release
+          PACKAGE_LUCI=0 openwrt/package-release.sh "$TAG" x86_64 binaries/binaries-x86_64 release
+          cd release
+          sha256sum -- *.ipk *.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-packages
           path: |
             release/*.ipk
-            release/*.tar.gz
+            release/*.apk
+            release/SHA256SUMS
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: package
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -67,24 +97,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: openwrt-*
-          merge-multiple: true
+          name: openwrt-packages
           path: release
       - name: Publish Release
         run: |
           cd release
-          sha256sum -- *.ipk *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
           cat > notes.md <<'NOTES'
-          Static musl builds for ARM64 and x86-64. Use the IPK on opkg-based OpenWrt or the tarball installer on fw4-based systems.
-
-          ```sh
-          curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh | sh
-          ```
+          Static musl builds for ARM64 and x86-64. Install the matching IPK with opkg or APK with OpenWrt 25.12 apk-tools. Verify SHA256SUMS; follow the migration and activation instructions in README.md. The LuCI adapter is optional.
 
           Redmi AX6 reference measurements: 8.15 MB daemon, approximately 8.8 MiB idle RSS and 0 swap. Actual memory and artifact sizes depend on the build and device.
           NOTES
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber *.ipk *.tar.gz SHA256SUMS
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber *.ipk *.apk SHA256SUMS
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md *.ipk *.tar.gz SHA256SUMS
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md *.ipk *.apk SHA256SUMS
           fi

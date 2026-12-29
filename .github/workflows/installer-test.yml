@@ -1,22 +1,22 @@
-name: Installer test
+name: Native package test
 on:
   pull_request:
     paths:
-      - 'openwrt/install.sh'
-      - 'openwrt/test-installer.py'
+      - 'openwrt/**'
       - '.github/workflows/installer-test.yml'
+      - '.github/workflows/release.yml'
   push:
     branches: [main]
     paths:
-      - 'openwrt/install.sh'
-      - 'openwrt/test-installer.py'
+      - 'openwrt/**'
       - '.github/workflows/installer-test.yml'
+      - '.github/workflows/release.yml'
 permissions:
   contents: read
 jobs:
-  installer:
+  packages:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: sh -n openwrt/install.sh
-      - run: python3 openwrt/test-installer.py
+      - run: openwrt/fetch-apk-host.sh "$RUNNER_TEMP/openwrt-apk"
+      - run: APK_HOST="$RUNNER_TEMP/openwrt-apk/staging_dir/host" python3 openwrt/test-packages.py
