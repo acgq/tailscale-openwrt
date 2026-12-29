@@ -25,30 +25,22 @@
 
 ## 安装发布包
 
-在 OpenWrt 上以 root 执行。路由器需要 fw4、`kmod-tun`、完整 iproute2、nft、UCI、jsonfilter 和 curl。建议从 LAN SSH 操作；支持 ARM64 和 x86-64，不绑定特定机型。
+从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载本机软件包管理器对应的包及 `SHA256SUMS`，在可信的电脑或路由器上核对校验值。支持 ARM64（`aarch64_cortex-a53`、`aarch64_generic`）及 `x86_64`，以 `opkg print-architecture` 或 `apk --print-arch` 为准。必须匹配实际固件的软件包架构，而非仅凭 CPU 型号判断。建议从 LAN SSH 操作，先阅读下方迁移说明。
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh | sh
-```
+- **opkg（例如 OpenWrt 24.10）**：下载 `tailscale-openwrt_<version>_<arch>.ipk`，可选同版本 `luci-app-tailscale-openwrt_<version>_all.ipk`。使用 `opkg install ./tailscale-openwrt_...ipk`，需要 LuCI 时再安装对应的 LuCI IPK。
+- **apk（OpenWrt 25.12+）**：下载 `tailscale-openwrt_<version>_<arch>.apk`，可选同版本 `luci-app-tailscale-openwrt_<version>_noarch.apk`。本项目独立发布包未由固件仓库签名，核对发布页的 SHA256 后，对这些明确指定的本地文件执行 `apk add --allow-untrusted ./tailscale-openwrt_...apk`，需要 LuCI 时一并指定同版本 LuCI APK。不要关闭全局签名校验或强制覆盖文件。IPK 与 APK 不能混装。
 
-默认安装最新发布版。可用 `VERSION` 固定版本，用 `GITHUB_PROXY` 为发布资源下载添加代理前缀。代理地址请换成实际可信的服务地址。
+APK 元数据使用 OpenWrt 兼容的版本号，例如发布标签 `v0.72.0-openwrt.5` 对应 APK 版本 `0.72.0-r5`。不再提供直接解包到系统的 tar 安装方式。
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/acgq/tailscale-openwrt/main/openwrt/install.sh |
-  VERSION=v0.72.0-openwrt.4 GITHUB_PROXY=https://proxy.example.com sh
-```
+### 迁移与启动
 
-从 [GitHub Releases](https://github.com/acgq/tailscale-openwrt/releases) 下载发布包，并用同页的 `SHA256SUMS` 校验。支持 `aarch64_cortex-a53`、`aarch64_generic` 和 `x86_64`。
+先在设备外私密备份 `/etc/config/tailscale`、`/etc/config/firewall`、`/etc/tailscale` 和 `/etc/tailnetd`（存在时），记录原包版本、服务状态及路由批准情况。Go 与 Rust 的认证状态不通用，勿互相覆盖。之前手动解包安装的用户须按操作手册停服务、移走原来未被包管理器拥有的程序/服务文件后再安装本地 IPK/APK；已有 Go 或其他 LuCI 包应通过原包管理器卸载冲突包，不要强制覆盖。升级 Rust 包前从 LAN 停止现有 daemon，LuCI 与核心包同时升级为相同版本。
 
-- **opkg 路由器**：备份配置和原服务后，在 LuCI 的「系统 → 软件」选择「上传软件包」，先上传对应架构的 `tailscale-openwrt_<version>_<arch>.ipk`，再按需上传同版本的 `luci-app-tailscale-openwrt_<version>_all.ipk`。两个包分别接管原 Go 软件包和 community LuCI。首次迁移请通过本地 LAN 管理，安装会重启 Tailscale。
-- **使用 apk 的 OpenWrt 25.12 路由器**：使用上面的一行安装命令下载 `.tar.gz`。apk 无法安装 `.ipk`。安装脚本识别常见 LuCI Tailscale 包名和已有的 LuCI 文件，并在检测到时更新适配文件。 非包管理安装保留原有迁移保护，使用脚本前先按操作手册备份并卸载包管理器管理的 Go 或 Rust 核心包。
-
-
-非包管理的安装可重复运行脚本升级，保留现有 UCI 配置、身份状态以及服务开机启用/运行状态。首次安装 tar.gz 不自动打开服务或转发，按操作手册配置后启用。安装前会备份相关文件、身份目录及服务状态，并生成校验清单；默认备份到 `/tmp`，重启会清空，须及时私密复制到其他设备，也可通过 `BACKUP_DIR` 指定已有的存储目录，`WORK_DIR` 指定解包目录。Go 状态无法直接供 Rust 使用，首次迁移可能需要运行 `tailscale up` 登录。
+首次安装默认关闭；包安装不自动改变转发规则。核对 LAN/WAN 区域和 UCI 配置后手动启用并启动，具体见 [操作手册](openwrt/README-openwrt.md#general-installation-and-migration)。升级后按事先记录的状态恢复启用和运行状态。通过 `tailscale up` 登录（已认证的 Rust 状态无需重新登录）。
 
 ## 构建、部署与回滚
 
-在装有 Docker 的构建机运行 [`openwrt/build-router.sh`](openwrt/build-router.sh)，生成 ARM64 静态 musl 二进制到 `openwrt/dist/`。构建脚本在独立的工作目录应用引擎补丁，根目录 Cargo 清单和锁文件沿用上游。
+在装有 Docker 的构建机运行 [`openwrt/build-router.sh`](openwrt/build-router.sh)，生成 ARM64 静态 musl 二进制到 `openwrt/dist/`。在 x86-64 Linux 构建机上用 `openwrt/fetch-apk-host.sh` 下载并校验固定版本的 OpenWrt ImageBuilder 工具，设置 `APK_HOST` 指向其 `staging_dir/host` 后运行 `openwrt/package-release.sh` 同时生成 IPK 和 APK。构建脚本在独立的工作目录应用引擎补丁，根目录 Cargo 清单和锁文件沿用上游。
 
 按 [OpenWrt 操作手册](openwrt/README-openwrt.md) 备份、试运行、安装和验证。上游同步使用 `git fetch upstream && git rebase upstream/main`，更新引擎固定版本时需检查补丁能否重放并重新构建。恢复使用实际设备保存的备份或原软件包，不依赖某台 AX6 的固定恢复脚本。
 
